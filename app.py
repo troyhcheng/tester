@@ -8,8 +8,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
-GITHUB_REPO_URL = "https://github.com/troyhcheng/tester"
-GITHUB_RAW_URL = "https://raw.githubusercontent.com/troyhcheng/tester/main/app.py"
+GITHUB_REPO_URL = "https://github.com/danielvash64-jpg/AC420-project"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/danielvash64-jpg/AC420-project/main/app.py"
 
 # ---------------------------------------------------------------------------
 # Final regression models (copied from training/results/model_<group>.json)
