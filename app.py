@@ -590,8 +590,24 @@ def predict(model: dict, values: dict, vol: float):
     }
 
 
+@st.cache_data(ttl=60 * 15, show_spinner=False)
+def load_source_from_github(raw_url: str, fallback_file: str) -> tuple[str, str]:
+    """Fetch source code dynamically from GitHub raw URL, with local file fallback."""
+    try:
+        with urlopen(raw_url, timeout=10) as resp:
+            code = resp.read().decode("utf-8")
+        return code, f"Retrieved from GitHub: {raw_url}"
+    except (URLError, TimeoutError, OSError) as exc:
+        local = Path(fallback_file)
+        if local.exists():
+            return local.read_text(encoding="utf-8"), (
+                f"GitHub fetch unavailable ({exc}); showing local file {local.name}."
+            )
+        raise RuntimeError(f"Could not fetch source from GitHub ({exc}) or read local file.") from exc
+
+
 # ---------------------------------------------------------------------------
-# Page
+# Page & Tabs
 # ---------------------------------------------------------------------------
 st.set_page_config(page_title="Future ROA Predictor", layout="wide")
 st.title("Future ROA Predictor")
@@ -610,181 +626,184 @@ with st.sidebar:
     st.header("Settings")
     source = st.radio("Data source", ["Yahoo Finance (ticker)", "Enter financials manually"])
 
-# ---------------- Inputs ----------------
-fin, company, group = None, "", None
+tab1, tab2 = st.tabs(["1. ROA Predictor", "2. App Source Code"])
 
-if source == "Yahoo Finance (ticker)":
-    st.subheader("1. Company")
-    c1, c2 = st.columns([1, 2])
-    ticker = c1.text_input("Stock ticker", value="CAT").strip().upper()
-    if not ticker:
+# ---------------- Tab 1: Predictor ----------------
+with tab1:
+    fin, company, group = None, "", None
+
+    if source == "Yahoo Finance (ticker)":
+        st.subheader("1. Company")
+        c1, c2 = st.columns([1, 2])
+        ticker = c1.text_input("Stock ticker", value="CAT").strip().upper()
+        if not ticker:
+            st.stop()
+        with st.spinner(f"Retrieving {ticker} from Yahoo Finance..."):
+            try:
+                fin, meta, notes = fetch_yahoo(ticker)
+            except Exception as e:
+                fin, meta, notes = None, {}, []
+                st.error(f"Yahoo Finance request failed: {e}")
+        if fin is None or fin.empty:
+            st.error(f"No annual financial statements found for {ticker}. Check the ticker, try again in a "
+                     f"minute (Yahoo sometimes rate-limits), or switch to manual entry in the sidebar.")
+            st.stop()
+        company = meta.get("longName") or ticker
+        yahoo_ind = meta.get("industry")
+        guess = YAHOO_TO_GICS.get(yahoo_ind)
+        with c2:
+            st.markdown(f"**{company}** · Yahoo industry: {yahoo_ind or 'n/a'} · "
+                        f"reporting currency: {meta.get('financialCurrency') or 'n/a'}")
+            group = st.selectbox("GICS industry group (model to use)", group_options,
+                                 index=group_options.index(guess) if guess in group_options else 0,
+                                 format_func=fmt_group, key=f"grp_{ticker}")
+        if guess not in group_options:
+            st.warning(f"Yahoo lists {company} as \"{yahoo_ind}\", which isn't clearly in one of the five "
+                       f"industry groups the models cover. Pick the closest group above; the forecast may be "
+                       f"less reliable.")
+        st.markdown("**Most recently reported annual financials (millions, from Yahoo Finance).** "
+                    "You can correct any cell; blank cells are skipped in the averages.")
+        fin = st.data_editor(fin.rename(columns=INPUT_COLUMNS), hide_index=True, width="stretch",
+                             disabled=["Fiscal year"], key=f"yf_{ticker}")
+        fin = fin.rename(columns={v: k for k, v in INPUT_COLUMNS.items()})
+        for n in notes:
+            st.caption(n)
+    else:
+        with st.sidebar:
+            group = st.selectbox("GICS industry group", group_options, format_func=fmt_group)
+        ex = EXAMPLES[group]
+        st.subheader("1. Company financials (millions)")
+        st.write(f"Enter up to the last 6 fiscal years, oldest first (6 years gives full 5-year averages). "
+                 f"The table starts with **{ex['ticker']}** as an example.")
+        company = st.text_input("Company name or ticker", value=ex["ticker"], key=f"name_{group}")
+        default = pd.DataFrame(ex["rows"], columns=list(INPUT_COLUMNS)).rename(columns=INPUT_COLUMNS)
+        fin = st.data_editor(default, num_rows="dynamic", width="stretch", hide_index=True, key=f"ed_{group}")
+        fin = fin.rename(columns={v: k for k, v in INPUT_COLUMNS.items()}).dropna(subset=["fyear"])
+
+    fin = fin.apply(pd.to_numeric, errors="coerce").dropna(subset=["fyear"]).sort_values("fyear")
+    if len(fin) < 3:
+        st.warning("At least 3 fiscal years of statements are needed.")
         st.stop()
-    with st.spinner(f"Retrieving {ticker} from Yahoo Finance..."):
-        try:
-            fin, meta, notes = fetch_yahoo(ticker)
-        except Exception as e:
-            fin, meta, notes = None, {}, []
-            st.error(f"Yahoo Finance request failed: {e}")
-    if fin is None or fin.empty:
-        st.error(f"No annual financial statements found for {ticker}. Check the ticker, try again in a "
-                 f"minute (Yahoo sometimes rate-limits), or switch to manual entry in the sidebar.")
+
+    model = MODELS[group]
+    base_year = int(fin["fyear"].iloc[-1])
+    yr = yearly_ratios(fin)
+    raw_vals, basis, raw_vol, n_roa = model_inputs(yr)
+    years_used = yr.tail(5)["fyear"]
+    latest_rev = fin["revt"].iloc[-1]
+
+    missing_vars = [VARIABLE_LABELS[v] for v in model["variables"] if pd.isna(raw_vals[v])]
+    if missing_vars:
+        st.error("Can't compute: " + ", ".join(missing_vars) + ". Fill in the missing statement items above.")
         st.stop()
-    company = meta.get("longName") or ticker
-    yahoo_ind = meta.get("industry")
-    guess = YAHOO_TO_GICS.get(yahoo_ind)
-    with c2:
-        st.markdown(f"**{company}** · Yahoo industry: {yahoo_ind or 'n/a'} · "
-                    f"reporting currency: {meta.get('financialCurrency') or 'n/a'}")
-        group = st.selectbox("GICS industry group (model to use)", group_options,
-                             index=group_options.index(guess) if guess in group_options else 0,
-                             format_func=fmt_group, key=f"grp_{ticker}")
-    if guess not in group_options:
-        st.warning(f"Yahoo lists {company} as \\"{yahoo_ind}\\", which isn't clearly in one of the five "
-                   f"industry groups the models cover. Pick the closest group above; the forecast may be "
-                   f"less reliable.")
-    st.markdown("**Most recently reported annual financials (millions, from Yahoo Finance).** "
-                "You can correct any cell; blank cells are skipped in the averages.")
-    fin = st.data_editor(fin.rename(columns=INPUT_COLUMNS), hide_index=True, width="stretch",
-                         disabled=["Fiscal year"], key=f"yf_{ticker}")
-    fin = fin.rename(columns={v: k for k, v in INPUT_COLUMNS.items()})
-    for n in notes:
-        st.caption(n)
-else:
-    with st.sidebar:
-        group = st.selectbox("GICS industry group", group_options, format_func=fmt_group)
-    ex = EXAMPLES[group]
-    st.subheader("1. Company financials (millions)")
-    st.write(f"Enter up to the last 6 fiscal years, oldest first (6 years gives full 5-year averages). "
-             f"The table starts with **{ex['ticker']}** as an example.")
-    company = st.text_input("Company name or ticker", value=ex["ticker"], key=f"name_{group}")
-    default = pd.DataFrame(ex["rows"], columns=list(INPUT_COLUMNS)).rename(columns=INPUT_COLUMNS)
-    fin = st.data_editor(default, num_rows="dynamic", width="stretch", hide_index=True, key=f"ed_{group}")
-    fin = fin.rename(columns={v: k for k, v in INPUT_COLUMNS.items()}).dropna(subset=["fyear"])
+    if pd.notna(latest_rev) and latest_rev < MIN_REVENUE:
+        st.warning(f"This company's FY{base_year} revenue ({latest_rev:,.0f}M) is below the models' "
+                   f"${MIN_REVENUE:.0f}M cutoff. Very small companies were left out of training because their ROA "
+                   f"is erratic, so treat this forecast and its range with caution.")
+    short = [f"{VARIABLE_LABELS[v]} ({basis[v]})" for v in AVERAGED if v in model["variables"] and basis[v] != "5-yr avg"]
+    if short or n_roa < 5:
+        st.info("Yahoo Finance usually provides about 4 years of annual statements, so some averages cover fewer "
+                "than 5 years: " + ", ".join(short + [f"ROA volatility ({n_roa} yrs)"]) + ".")
 
-fin = fin.apply(pd.to_numeric, errors="coerce").dropna(subset=["fyear"]).sort_values("fyear")
-if len(fin) < 3:
-    st.warning("At least 3 fiscal years of statements are needed.")
-    st.stop()
+    # Clip inputs to the range seen in training (same winsorization as the model)
+    vals, clipped = dict(raw_vals), []
+    for v in model["variables"]:
+        lo, hi = model["bounds"][v]
+        if raw_vals[v] < lo or raw_vals[v] > hi:
+            clipped.append(VARIABLE_LABELS[v])
+        vals[v] = min(max(raw_vals[v], lo), hi)
+    vol = raw_vol
+    if pd.notna(raw_vol):
+        vlo, vhi = model["bounds"]["roa_vol"]
+        vol = min(max(raw_vol, vlo), vhi)
 
-model = MODELS[group]
-base_year = int(fin["fyear"].iloc[-1])
-yr = yearly_ratios(fin)
-raw_vals, basis, raw_vol, n_roa = model_inputs(yr)
-years_used = yr.tail(5)["fyear"]
-latest_rev = fin["revt"].iloc[-1]
+    res = predict(model, vals, vol)
+    latest_roa = yr["roa"].dropna().iloc[-1] if yr["roa"].notna().any() else np.nan
+    nx = base_year + 1
+    name = company or "This company"
 
-missing_vars = [VARIABLE_LABELS[v] for v in model["variables"] if pd.isna(raw_vals[v])]
-if missing_vars:
-    st.error("Can't compute: " + ", ".join(missing_vars) + ". Fill in the missing statement items above.")
-    st.stop()
-if pd.notna(latest_rev) and latest_rev < MIN_REVENUE:
-    st.warning(f"This company's FY{base_year} revenue ({latest_rev:,.0f}M) is below the models' "
-               f"${MIN_REVENUE:.0f}M cutoff. Very small companies were left out of training because their ROA "
-               f"is erratic, so treat this forecast and its range with caution.")
-short = [f"{VARIABLE_LABELS[v]} ({basis[v]})" for v in AVERAGED if v in model["variables"] and basis[v] != "5-yr avg"]
-if short or n_roa < 5:
-    st.info("Yahoo Finance usually provides about 4 years of annual statements, so some averages cover fewer "
-            "than 5 years: " + ", ".join(short + [f"ROA volatility ({n_roa} yrs)"]) + ".")
+    # ---------------- Result ----------------
+    st.subheader(f"2. Forecast ROA for FY{nx}")
+    st.markdown(
+        f"<div style='font-size:1.5rem; line-height:1.5; margin:0.25rem 0 0.75rem'>"
+        f"We forecast <b>{name}</b>'s FY{nx} ROA at <b>{res['yhat']:.1%}</b>, and we're 95% confident it will "
+        f"land between <b>{res['low']:.1%}</b> and <b>{res['high']:.1%}</b> "
+        f"(<b>± {res['margin']:.1%}</b>).</div>", unsafe_allow_html=True)
+    if pd.notna(vol):
+        st.caption(f"95% range = forecast ± 2 × s. For this company s = {res['s']:.1%}, based on its ROA volatility of "
+                   f"{raw_vol:.1%} over FY{int(years_used.min())}–FY{base_year} (steadier companies get narrower ranges). "
+                   f"The industry-wide s is {model['s']:.1%}.")
+    else:
+        st.caption(f"95% range = forecast ± 2 × s, using the industry-wide s = {model['s']:.1%} (not enough years "
+                   f"to measure this company's ROA volatility).")
+    if clipped:
+        st.warning("Outside the training range, so capped at the 1st/99th percentile: " + ", ".join(clipped))
 
-# Clip inputs to the range seen in training (same winsorization as the model)
-vals, clipped = dict(raw_vals), []
-for v in model["variables"]:
-    lo, hi = model["bounds"][v]
-    if raw_vals[v] < lo or raw_vals[v] > hi:
-        clipped.append(VARIABLE_LABELS[v])
-    vals[v] = min(max(raw_vals[v], lo), hi)
-vol = raw_vol
-if pd.notna(raw_vol):
-    vlo, vhi = model["bounds"]["roa_vol"]
-    vol = min(max(raw_vol, vlo), vhi)
+    # Range bar: low end to high end, dot at the forecast, marker at last year's actual ROA
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=[res["low"], res["high"]], y=[0, 0], mode="lines",
+                             line=dict(color="rgba(37,125,224,0.35)", width=26), hoverinfo="skip",
+                             showlegend=False))
+    for xv, lab in [(res["low"], "Low"), (res["high"], "High")]:
+        fig.add_annotation(x=xv, y=-0.45, text=f"{lab}: <b>{xv:.1%}</b>", showarrow=False, font=dict(size=13))
+    fig.add_trace(go.Scatter(x=[res["yhat"]], y=[0], mode="markers+text", name=f"FY{nx} forecast",
+                             marker=dict(size=18, color=BLUE, line=dict(color="white", width=2)),
+                             text=[f"Forecast {res['yhat']:.1%}"], textposition="top center",
+                             textfont=dict(size=14), hovertemplate=f"FY{nx} forecast: %{{x:.1%}}<extra></extra>"))
+    if pd.notna(latest_roa):
+        fig.add_trace(go.Scatter(x=[latest_roa], y=[0], mode="markers", name=f"FY{base_year} actual ROA",
+                                 marker=dict(symbol="diamond", size=14, color="#333333",
+                                             line=dict(color="white", width=1.5)),
+                                 hovertemplate=f"FY{base_year} actual: %{{x:.1%}}<extra></extra>"))
+    fig.add_vline(x=0, line=dict(color=GRAY, width=1.5, dash="dot"))
+    span = max(res["high"], latest_roa if pd.notna(latest_roa) else res["high"], 0) - \
+           min(res["low"], latest_roa if pd.notna(latest_roa) else res["low"], 0)
+    pad = 0.10 * span
+    fig.update_layout(
+        title=f"95% range for FY{nx} ROA",
+        xaxis=dict(tickformat=".0%", showgrid=True, gridcolor="#eeeeee", zeroline=False,
+                   range=[min(res["low"], latest_roa if pd.notna(latest_roa) else 0, 0) - pad,
+                          max(res["high"], latest_roa if pd.notna(latest_roa) else 0, 0) + pad]),
+        yaxis=dict(visible=False, range=[-0.8, 0.8]), height=280, margin=dict(t=50, b=40, l=30, r=30),
+        legend=dict(orientation="h", y=-0.25), plot_bgcolor="white")
+    st.plotly_chart(fig, width="stretch")
 
-res = predict(model, vals, vol)
-latest_roa = yr["roa"].dropna().iloc[-1] if yr["roa"].notna().any() else np.nan
-nx = base_year + 1
-name = company or "This company"
+    contrib = pd.DataFrame({"Variable": [VARIABLE_LABELS[v] for v in res["contrib"]],
+                            "Contribution": list(res["contrib"].values())})
+    fig3 = go.Figure(go.Bar(
+        x=contrib["Contribution"], y=contrib["Variable"], orientation="h",
+        marker_color=[BLUE if c >= 0 else ORANGE for c in contrib["Contribution"]],
+        hovertemplate="%{y}: %{x:+.2%}<extra></extra>"))
+    fig3.update_layout(title=f"What drives the forecast (intercept {model['coef']['const']:+.2%} not shown)",
+                       xaxis_tickformat="+.1%", height=140 + 40 * len(contrib), margin=dict(t=50, b=10),
+                       plot_bgcolor="white", bargap=0.45)
+    fig3.update_xaxes(gridcolor="#eeeeee", zerolinecolor=GRAY)
+    st.plotly_chart(fig3, width="stretch")
 
-# ---------------- Result ----------------
-st.subheader(f"2. Forecast ROA for FY{nx}")
-st.markdown(
-    f"<div style='font-size:1.5rem; line-height:1.5; margin:0.25rem 0 0.75rem'>"
-    f"We forecast <b>{name}</b>'s FY{nx} ROA at <b>{res['yhat']:.1%}</b>, and we're 95% confident it will "
-    f"land between <b>{res['low']:.1%}</b> and <b>{res['high']:.1%}</b> "
-    f"(<b>± {res['margin']:.1%}</b>).</div>", unsafe_allow_html=True)
-if pd.notna(vol):
-    st.caption(f"95% range = forecast ± 2 × s. For this company s = {res['s']:.1%}, based on its ROA volatility of "
-               f"{raw_vol:.1%} over FY{int(years_used.min())}–FY{base_year} (steadier companies get narrower ranges). "
-               f"The industry-wide s is {model['s']:.1%}.")
-else:
-    st.caption(f"95% range = forecast ± 2 × s, using the industry-wide s = {model['s']:.1%} (not enough years "
-               f"to measure this company's ROA volatility).")
-if clipped:
-    st.warning("Outside the training range, so capped at the 1st/99th percentile: " + ", ".join(clipped))
+    # ---------------- Details ----------------
+    st.subheader("3. Inputs and model details")
+    detail = pd.DataFrame({
+        "Variable": [VARIABLE_LABELS[v] for v in model["variables"]],
+        "Basis": [basis[v] for v in model["variables"]],
+        "Company value": [raw_vals[v] for v in model["variables"]],
+        "Value used": [vals[v] for v in model["variables"]],
+        "Coefficient": [model["coef"][v] for v in model["variables"]],
+        "Contribution": [res["contrib"][v] for v in model["variables"]],
+    })
+    st.dataframe(detail.style.format({"Company value": "{:.4f}", "Value used": "{:.4f}",
+                                      "Coefficient": "{:.4f}", "Contribution": "{:+.4f}"}),
+                 hide_index=True, width="stretch")
 
-# Range bar: low end to high end, dot at the forecast, marker at last year's actual ROA
-fig = go.Figure()
-fig.add_trace(go.Scatter(x=[res["low"], res["high"]], y=[0, 0], mode="lines",
-                         line=dict(color="rgba(37,125,224,0.35)", width=26), hoverinfo="skip",
-                         showlegend=False))
-for xv, lab in [(res["low"], "Low"), (res["high"], "High")]:
-    fig.add_annotation(x=xv, y=-0.45, text=f"{lab}: <b>{xv:.1%}</b>", showarrow=False, font=dict(size=13))
-fig.add_trace(go.Scatter(x=[res["yhat"]], y=[0], mode="markers+text", name=f"FY{nx} forecast",
-                         marker=dict(size=18, color=BLUE, line=dict(color="white", width=2)),
-                         text=[f"Forecast {res['yhat']:.1%}"], textposition="top center",
-                         textfont=dict(size=14), hovertemplate=f"FY{nx} forecast: %{{x:.1%}}<extra></extra>"))
-if pd.notna(latest_roa):
-    fig.add_trace(go.Scatter(x=[latest_roa], y=[0], mode="markers", name=f"FY{base_year} actual ROA",
-                             marker=dict(symbol="diamond", size=14, color="#333333",
-                                         line=dict(color="white", width=1.5)),
-                             hovertemplate=f"FY{base_year} actual: %{{x:.1%}}<extra></extra>"))
-fig.add_vline(x=0, line=dict(color=GRAY, width=1.5, dash="dot"))
-span = max(res["high"], latest_roa if pd.notna(latest_roa) else res["high"], 0) - \
-       min(res["low"], latest_roa if pd.notna(latest_roa) else res["low"], 0)
-pad = 0.10 * span
-fig.update_layout(
-    title=f"95% range for FY{nx} ROA",
-    xaxis=dict(tickformat=".0%", showgrid=True, gridcolor="#eeeeee", zeroline=False,
-               range=[min(res["low"], latest_roa if pd.notna(latest_roa) else 0, 0) - pad,
-                      max(res["high"], latest_roa if pd.notna(latest_roa) else 0, 0) + pad]),
-    yaxis=dict(visible=False, range=[-0.8, 0.8]), height=280, margin=dict(t=50, b=40, l=30, r=30),
-    legend=dict(orientation="h", y=-0.25), plot_bgcolor="white")
-st.plotly_chart(fig, width="stretch")
+    with st.expander("Yearly ratios"):
+        show = yr.tail(5).set_index("fyear")[list(VARIABLE_LABELS)].rename(
+            columns={k: v.replace("5-yr avg ", "") for k, v in VARIABLE_LABELS.items()})
+        st.dataframe(show.T.style.format("{:.4f}", na_rep="–"), width="stretch")
 
-contrib = pd.DataFrame({"Variable": [VARIABLE_LABELS[v] for v in res["contrib"]],
-                        "Contribution": list(res["contrib"].values())})
-fig3 = go.Figure(go.Bar(
-    x=contrib["Contribution"], y=contrib["Variable"], orientation="h",
-    marker_color=[BLUE if c >= 0 else ORANGE for c in contrib["Contribution"]],
-    hovertemplate="%{y}: %{x:+.2%}<extra></extra>"))
-fig3.update_layout(title=f"What drives the forecast (intercept {model['coef']['const']:+.2%} not shown)",
-                   xaxis_tickformat="+.1%", height=140 + 40 * len(contrib), margin=dict(t=50, b=10),
-                   plot_bgcolor="white", bargap=0.45)
-fig3.update_xaxes(gridcolor="#eeeeee", zerolinecolor=GRAY)
-st.plotly_chart(fig3, width="stretch")
-
-# ---------------- Details ----------------
-st.subheader("3. Inputs and model details")
-detail = pd.DataFrame({
-    "Variable": [VARIABLE_LABELS[v] for v in model["variables"]],
-    "Basis": [basis[v] for v in model["variables"]],
-    "Company value": [raw_vals[v] for v in model["variables"]],
-    "Value used": [vals[v] for v in model["variables"]],
-    "Coefficient": [model["coef"][v] for v in model["variables"]],
-    "Contribution": [res["contrib"][v] for v in model["variables"]],
-})
-st.dataframe(detail.style.format({"Company value": "{:.4f}", "Value used": "{:.4f}",
-                                  "Coefficient": "{:.4f}", "Contribution": "{:+.4f}"}),
-             hide_index=True, width="stretch")
-
-with st.expander("Yearly ratios"):
-    show = yr.tail(5).set_index("fyear")[list(VARIABLE_LABELS)].rename(
-        columns={k: v.replace("5-yr avg ", "") for k, v in VARIABLE_LABELS.items()})
-    st.dataframe(show.T.style.format("{:.4f}", na_rep="–"), width="stretch")
-
-with st.expander("How this works"):
-    eq = f"{model['coef']['const']:.4f} " + " ".join(
-        f"{'+' if model['coef'][v] >= 0 else '−'} {abs(model['coef'][v]):.4f} × {VARIABLE_LABELS[v]}"
-        for v in model["variables"])
-    st.markdown(f"""
+    with st.expander("How this works"):
+        eq = f"{model['coef']['const']:.4f} " + " ".join(
+            f"{'+' if model['coef'][v] >= 0 else '−'} {abs(model['coef'][v]):.4f} × {VARIABLE_LABELS[v]}"
+            for v in model["variables"])
+        st.markdown(f"""
 **Model for GICS {group} ({model['name']})**
 
 Next-year ROA = {eq}
@@ -802,116 +821,34 @@ Next-year ROA = {eq}
   companies land within 2 standard deviations of the forecast.
 """)
 
+    # ---------------- Historical out-of-sample validation (GICS 3520) ----------------
+    # Separate historical holdout model: does not alter the live FY2025-fit forecast above.
+    if group == 3520:
+        st.subheader("4. Historical model validation · Industry 3520")
+        st.caption(
+            "Historical holdout: trained on FY2020–FY2023 targets and evaluated on "
+            "FY2024–FY2025 targets. This validation uses a separately trained model, "
+            "not the FY2025 cross-sectional coefficients used for the forecast above."
+        )
 
-# ---------------- Historical out-of-sample validation (GICS 3520) ----------------
-# Separate historical holdout model: does not alter the live FY2025-fit forecast above.
-if group == 3520:
-    st.subheader("4. Historical model validation · Industry 3520")
-    st.caption(
-        "Historical holdout: trained on FY2020–FY2023 targets and evaluated on "
-        "FY2024–FY2025 targets. This validation uses a separately trained model, "
-        "not the FY2025 cross-sectional coefficients used for the forecast above."
-    )
-
-    from pathlib import Path
-
-    validation_file = (
-        Path(__file__).resolve().parent
-        / "training" / "results" / "validation_3520_predictions.csv"
-    )
-    if validation_file.exists():
-        validation = pd.read_csv(validation_file)
-        required = {"target_year", "actual_roa", "predicted_roa", "prior_year_roa"}
-        if not required.issubset(validation.columns):
-            st.warning("The validation file is missing required prediction columns.")
-        else:
-            validation = validation.copy()
-            for col in required:
-                validation[col] = pd.to_numeric(validation[col], errors="coerce")
-            validation = validation.dropna(subset=list(required))
-            if validation.empty:
-                st.warning("No complete historical validation observations are available.")
+        validation_file = (
+            Path(__file__).resolve().parent
+            / "training" / "results" / "validation_3520_predictions.csv"
+        )
+        if validation_file.exists():
+            validation = pd.read_csv(validation_file)
+            required = {"target_year", "actual_roa", "predicted_roa", "prior_year_roa"}
+            if not required.issubset(validation.columns):
+                st.warning("The validation file is missing required prediction columns.")
             else:
-                available_years = sorted(validation["target_year"].astype(int).unique().tolist())
-                chosen_years = st.multiselect(
-                    "Test target fiscal years",
-                    options=available_years,
-                    default=available_years,
-                    key="gics3520_validation_years",
-                )
-                subset = validation[validation["target_year"].isin(chosen_years)].copy()
-                if subset.empty:
-                    st.info("Choose at least one year to view validation results.")
+                validation = validation.copy()
+                for col in required:
+                    validation[col] = pd.to_numeric(validation[col], errors="coerce")
+                validation = validation.dropna(subset=list(required))
+                if validation.empty:
+                    st.warning("No complete historical validation observations are available.")
                 else:
-                    def _validation_scores(actual, pred):
-                        errors = actual.to_numpy() - pred.to_numpy()
-                        mae = float(np.mean(np.abs(errors)))
-                        rmse = float(np.sqrt(np.mean(errors ** 2)))
-                        total = float(np.sum((actual - actual.mean()) ** 2))
-                        r2 = 1 - float(np.sum(errors ** 2)) / total if total > 0 else float("nan")
-                        return mae, rmse, r2
-
-                    model_mae, model_rmse, model_r2 = _validation_scores(
-                        subset["actual_roa"], subset["predicted_roa"]
-                    )
-                    baseline_mae, baseline_rmse, baseline_r2 = _validation_scores(
-                        subset["actual_roa"], subset["prior_year_roa"]
-                    )
-                    m1, m2, m3, m4 = st.columns(4)
-                    m1.metric("Test observations", f"{len(subset):,}")
-                    m2.metric("Test R²", f"{model_r2:.3f}")
-                    m3.metric("Model MAE", f"{model_mae:.2%}")
-                    m4.metric("Model RMSE", f"{model_rmse:.2%}")
-
-                    scatter = go.Figure()
-                    scatter.add_trace(go.Scatter(
-                        x=subset["actual_roa"], y=subset["predicted_roa"],
-                        mode="markers", name="Historical test predictions",
-                        marker=dict(color=BLUE, opacity=0.75, size=8),
-                        customdata=subset[["target_year"]].to_numpy(),
-                        hovertemplate="Actual: %{x:.1%}<br>Predicted: %{y:.1%}"
-                                      "<br>FY%{customdata[0]:.0f}<extra></extra>",
-                    ))
-                    all_values = pd.concat([subset["actual_roa"], subset["predicted_roa"]])
-                    xy_min, xy_max = float(all_values.min()), float(all_values.max())
-                    scatter.add_trace(go.Scatter(
-                        x=[xy_min, xy_max], y=[xy_min, xy_max],
-                        mode="lines", name="Perfect prediction",
-                        line=dict(color=GRAY, dash="dash"), hoverinfo="skip",
-                    ))
-                    scatter.update_layout
-'''
-
-
-@st.cache_data(ttl=60 * 15, show_spinner=False)
-def load_source_from_github(raw_url: str, fallback_file: str) -> tuple[str, str]:
-    """Fetch source code dynamically from GitHub raw URL, with local file fallback."""
-    try:
-        with urlopen(raw_url, timeout=10) as resp:
-            code = resp.read().decode("utf-8")
-        return code, f"Retrieved from GitHub: {raw_url}"
-    except (URLError, TimeoutError, OSError) as exc:
-        local = Path(fallback_file)
-        if local.exists():
-            return local.read_text(encoding="utf-8"), (
-                f"GitHub fetch unavailable ({exc}); showing local file {local.name}."
-            )
-        raise RuntimeError(f"Could not fetch source from GitHub ({exc}) or read local file.") from exc
-
-
-tab1, tab2 = st.tabs(["1. ROA Predictor", "2. App Source Code"])
-
-with tab2:
-    st.subheader("Full Application Source Code")
-    st.markdown(f"🔗 **GitHub Repository:** [{GITHUB_REPO_URL}]({GITHUB_REPO_URL})")
-
-    st.write("Below is the Python code powering this app (copied from our Github Repository)")
-    st.code(ORIGINAL_APP_CODE, language="python", line_numbers=True)
-
-    st.write("Below is the Python source code for this app, dynamically retrieved from the app's GitHub repository")
-    try:
-        dynamic_code, status_msg = load_source_from_github(GITHUB_RAW_URL, __file__)
-        st.caption(status_msg)
-        st.code(dynamic_code, language="python", line_numbers=True)
-    except Exception as err:
-        st.error(f"Unable to dynamically retrieve source code: {err}")
+                    available_years = sorted(validation["target_year"].astype(int).unique().tolist())
+                    chosen_years = st.multiselect(
+                        "Test target fiscal years",
+                        options
