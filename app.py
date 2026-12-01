@@ -8,8 +8,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
-GITHUB_REPO_URL = "https://github.com/danielvash64-jpg/AC420-project"
-GITHUB_RAW_URL = "https://raw.githubusercontent.com/danielvash64-jpg/AC420-project/main/app.py"
+GITHUB_REPO_URL = "https://github.com/troyhcheng/tester"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/troyhcheng/tester/main/app.py"
 
 # ---------------------------------------------------------------------------
 # Final regression models (copied from training/results/model_<group>.json)
@@ -210,8 +210,8 @@ VARIABLE_LABELS = {
     "om_change": "OM change",
     "ocf_assets": "OCF / avg assets",
 }
-AVERAGED = ["rev_growth", "gp_growth", "sga_growth"]  # 5-yr averages; the rest use the latest year
-MIN_REVENUE = 500.0  # millions; the models were trained on companies at or above this
+AVERAGED = ["rev_growth", "gp_growth", "sga_growth"]   # 5-yr averages; the rest use the latest year
+MIN_REVENUE = 500.0      # millions; the models were trained on companies at or above this
 SD_PER_ABS_MISS = 1.2533  # sqrt(pi/2): converts an average miss into a standard deviation
 
 INPUT_COLUMNS = {
@@ -228,37 +228,23 @@ INPUT_COLUMNS = {
 # Yahoo Finance "industry" -> GICS industry group (best match; the user can override)
 YAHOO_TO_GICS = {
     # 2010 Capital Goods
-    "Aerospace & Defense": 2010,
-    "Farm & Heavy Construction Machinery": 2010,
-    "Specialty Industrial Machinery": 2010,
-    "Electrical Equipment & Parts": 2010,
-    "Building Products & Equipment": 2010,
-    "Engineering & Construction": 2010,
-    "Industrial Distribution": 2010,
-    "Conglomerates": 2010,
-    "Tools & Accessories": 2010,
-    "Metal Fabrication": 2010,
-    "Pollution & Treatment Controls": 2010,
+    "Aerospace & Defense": 2010, "Farm & Heavy Construction Machinery": 2010,
+    "Specialty Industrial Machinery": 2010, "Electrical Equipment & Parts": 2010,
+    "Building Products & Equipment": 2010, "Engineering & Construction": 2010,
+    "Industrial Distribution": 2010, "Conglomerates": 2010, "Tools & Accessories": 2010,
+    "Metal Fabrication": 2010, "Pollution & Treatment Controls": 2010,
     "Infrastructure Operations": 2010,
     # 2550 Consumer Discretionary Distribution & Retail
-    "Internet Retail": 2550,
-    "Specialty Retail": 2550,
-    "Home Improvement Retail": 2550,
-    "Department Stores": 2550,
-    "Apparel Retail": 2550,
-    "Auto & Truck Dealerships": 2550,
+    "Internet Retail": 2550, "Specialty Retail": 2550, "Home Improvement Retail": 2550,
+    "Department Stores": 2550, "Apparel Retail": 2550, "Auto & Truck Dealerships": 2550,
     # 3520 Pharmaceuticals, Biotechnology & Life Sciences
-    "Drug Manufacturers - General": 3520,
-    "Drug Manufacturers - Specialty & Generic": 3520,
-    "Biotechnology": 3520,
-    "Diagnostics & Research": 3520,
+    "Drug Manufacturers - General": 3520, "Drug Manufacturers - Specialty & Generic": 3520,
+    "Biotechnology": 3520, "Diagnostics & Research": 3520,
     # 4510 Software & Services
-    "Software - Application": 4510,
-    "Software - Infrastructure": 4510,
+    "Software - Application": 4510, "Software - Infrastructure": 4510,
     "Information Technology Services": 4510,
     # 4530 Semiconductors & Semiconductor Equipment
-    "Semiconductors": 4530,
-    "Semiconductor Equipment & Materials": 4530,
+    "Semiconductors": 4530, "Semiconductor Equipment & Materials": 4530,
 }
 
 # Yahoo statement line items (first one found is used)
@@ -267,14 +253,8 @@ YF_FIELDS = {
     "gp": ("income", ["Gross Profit"]),
     "xsga": ("income", ["Selling General And Administration"]),
     "oiadp": ("income", ["Operating Income", "Total Operating Income As Reported", "EBIT"]),
-    "ni": (
-        "income",
-        [
-            "Net Income",
-            "Net Income Common Stockholders",
-            "Net Income From Continuing Operation Net Minority Interest",
-        ],
-    ),
+    "ni": ("income", ["Net Income", "Net Income Common Stockholders",
+                      "Net Income From Continuing Operation Net Minority Interest"]),
     "at": ("balance", ["Total Assets"]),
     "oancf": ("cash", ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"]),
 }
