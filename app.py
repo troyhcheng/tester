@@ -1530,16 +1530,15 @@ if group == 3520:
                         mode="lines", name="Perfect prediction",
                         line=dict(color=GRAY, dash="dash"), hoverinfo="skip",
                     ))
-                    scatter.update_layout
-''',
-        language="python",
-        line_numbers=True,
-    )
-
-    st.write("Below is the Python source code for this app, dynamically retrieved from the app's GitHub repository")
-    try:
-        dynamic_code, status_msg = load_source_from_github(GITHUB_RAW_URL, __file__)
-        st.caption(status_msg)
-        st.code(dynamic_code, language="python", line_numbers=True)
-    except Exception as err:
+                    scatter.update_layout(
+                        title="Actual vs. predicted ROA (historical holdout)",
+                        xaxis_title="Actual ROA",
+                        yaxis_title="Predicted ROA",
+                        xaxis_tickformat=".0%",
+                        yaxis_tickformat=".0%",
+                        height=380,
+                        margin=dict(t=50, b=40, l=40, r=20),
+                        plot_bgcolor="white",
+                    )
+                    st.plotly_chart(scatter, width="stretch")
         st.error(f"Unable to dynamically retrieve source code: {err}")
