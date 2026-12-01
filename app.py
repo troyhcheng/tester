@@ -1455,90 +1455,116 @@ Next-year ROA = {eq}
 
 
 # ---------------- Historical out-of-sample validation (GICS 3520) ----------------
-# Separate historical holdout model: does not alter the live FY2025-fit forecast above.
-if group == 3520:
-    st.subheader("4. Historical model validation · Industry 3520")
-    st.caption(
-        "Historical holdout: trained on FY2020–FY2023 targets and evaluated on "
-        "FY2024–FY2025 targets. This validation uses a separately trained model, "
-        "not the FY2025 cross-sectional coefficients used for the forecast above."
-    )
+    # Separate historical holdout model: does not alter the live FY2025-fit forecast above.
+    if group == 3520:
+        st.subheader("4. Historical model validation · Industry 3520")
+        st.caption(
+            "Historical holdout: trained on FY2020–FY2023 targets and evaluated on "
+            "FY2024–FY2025 targets. This validation uses a separately trained model, "
+            "not the FY2025 cross-sectional coefficients used for the forecast above."
+        )
 
-    from pathlib import Path
-
-    validation_file = (
-        Path(__file__).resolve().parent
-        / "training" / "results" / "validation_3520_predictions.csv"
-    )
-    if validation_file.exists():
-        validation = pd.read_csv(validation_file)
-        required = {"target_year", "actual_roa", "predicted_roa", "prior_year_roa"}
-        if not required.issubset(validation.columns):
-            st.warning("The validation file is missing required prediction columns.")
-        else:
-            validation = validation.copy()
-            for col in required:
-                validation[col] = pd.to_numeric(validation[col], errors="coerce")
-            validation = validation.dropna(subset=list(required))
-            if validation.empty:
-                st.warning("No complete historical validation observations are available.")
+        validation_file = (
+            Path(__file__).resolve().parent
+            / "training"
+            / "results"
+            / "validation_3520_predictions.csv"
+        )
+        if validation_file.exists():
+            validation = pd.read_csv(validation_file)
+            required = {"target_year", "actual_roa", "predicted_roa", "prior_year_roa"}
+            if not required.issubset(validation.columns):
+                st.warning("The validation file is missing required prediction columns.")
             else:
-                available_years = sorted(validation["target_year"].astype(int).unique().tolist())
-                chosen_years = st.multiselect(
-                    "Test target fiscal years",
-                    options=available_years,
-                    default=available_years,
-                    key="gics3520_validation_years",
-                )
-                subset = validation[validation["target_year"].isin(chosen_years)].copy()
-                if subset.empty:
-                    st.info("Choose at least one year to view validation results.")
+                validation = validation.copy()
+                for col in required:
+                    validation[col] = pd.to_numeric(validation[col], errors="coerce")
+                validation = validation.dropna(subset=list(required))
+                if validation.empty:
+                    st.warning("No complete historical validation observations are available.")
                 else:
-                    def _validation_scores(actual, pred):
-                        errors = actual.to_numpy() - pred.to_numpy()
-                        mae = float(np.mean(np.abs(errors)))
-                        rmse = float(np.sqrt(np.mean(errors ** 2)))
-                        total = float(np.sum((actual - actual.mean()) ** 2))
-                        r2 = 1 - float(np.sum(errors ** 2)) / total if total > 0 else float("nan")
-                        return mae, rmse, r2
+                    available_years = sorted(validation["target_year"].astype(int).unique().tolist())
+                    chosen_years = st.multiselect(
+                        "Test target fiscal years",
+                        options=available_years,
+                        default=available_years,
+                        key="gics3520_validation_years",
+                    )
+                    subset = validation[validation["target_year"].isin(chosen_years)].copy()
+                    if subset.empty:
+                        st.info("Choose at least one year to view validation results.")
+                    else:
+                        def _validation_scores(actual, pred):
+                            errors = actual.to_numpy() - pred.to_numpy()
+                            mae = float(np.mean(np.abs(errors)))
+                            rmse = float(np.sqrt(np.mean(errors ** 2)))
+                            total = float(np.sum((actual - actual.mean()) ** 2))
+                            r2 = 1 - float(np.sum(errors ** 2)) / total if total > 0 else float("nan")
+                            return mae, rmse, r2
 
-                    model_mae, model_rmse, model_r2 = _validation_scores(
-                        subset["actual_roa"], subset["predicted_roa"]
-                    )
-                    baseline_mae, baseline_rmse, baseline_r2 = _validation_scores(
-                        subset["actual_roa"], subset["prior_year_roa"]
-                    )
-                    m1, m2, m3, m4 = st.columns(4)
-                    m1.metric("Test observations", f"{len(subset):,}")
-                    m2.metric("Test R²", f"{model_r2:.3f}")
-                    m3.metric("Model MAE", f"{model_mae:.2%}")
-                    m4.metric("Model RMSE", f"{model_rmse:.2%}")
+                        model_mae, model_rmse, model_r2 = _validation_scores(
+                            subset["actual_roa"], subset["predicted_roa"]
+                        )
+                        baseline_mae, baseline_rmse, baseline_r2 = _validation_scores(
+                            subset["actual_roa"], subset["prior_year_roa"]
+                        )
+                        m1, m2, m3, m4 = st.columns(4)
+                        m1.metric("Test observations", f"{len(subset):,}")
+                        m2.metric("Test R²", f"{model_r2:.3f}")
+                        m3.metric("Model MAE", f"{model_mae:.2%}")
+                        m4.metric("Model RMSE", f"{model_rmse:.2%}")
 
-                    scatter = go.Figure()
-                    scatter.add_trace(go.Scatter(
-                        x=subset["actual_roa"], y=subset["predicted_roa"],
-                        mode="markers", name="Historical test predictions",
-                        marker=dict(color=BLUE, opacity=0.75, size=8),
-                        customdata=subset[["target_year"]].to_numpy(),
-                        hovertemplate="Actual: %{x:.1%}<br>Predicted: %{y:.1%}"
-                                      "<br>FY%{customdata[0]:.0f}<extra></extra>",
-                    ))
-                    all_values = pd.concat([subset["actual_roa"], subset["predicted_roa"]])
-                    xy_min, xy_max = float(all_values.min()), float(all_values.max())
-                    scatter.add_trace(go.Scatter(
-                        x=[xy_min, xy_max], y=[xy_min, xy_max],
-                        mode="lines", name="Perfect prediction",
-                        line=dict(color=GRAY, dash="dash"), hoverinfo="skip",
-                    ))
-                    scatter.update_layout(
-                        title="Actual vs. predicted ROA (historical holdout)",
-                        xaxis_title="Actual ROA",
-                        yaxis_title="Predicted ROA",
-                        xaxis_tickformat=".0%",
-                        yaxis_tickformat=".0%",
-                        height=380,
-                        margin=dict(t=50, b=40, l=40, r=20),
-                        plot_bgcolor="white",
-                    )
-                    st.plotly_chart(scatter, width="stretch")
+                        scatter = go.Figure()
+                        scatter.add_trace(
+                            go.Scatter(
+                                x=subset["actual_roa"],
+                                y=subset["predicted_roa"],
+                                mode="markers",
+                                name="Historical test predictions",
+                                marker=dict(color=BLUE, opacity=0.75, size=8),
+                                customdata=subset[["target_year"]].to_numpy(),
+                                hovertemplate="Actual: %{x:.1%}<br>Predicted: %{y:.1%}"
+                                "<br>FY%{customdata[0]:.0f}<extra></extra>",
+                            )
+                        )
+                        all_values = pd.concat([subset["actual_roa"], subset["predicted_roa"]])
+                        xy_min, xy_max = float(all_values.min()), float(all_values.max())
+                        scatter.add_trace(
+                            go.Scatter(
+                                x=[xy_min, xy_max],
+                                y=[xy_min, xy_max],
+                                mode="lines",
+                                name="Perfect prediction",
+                                line=dict(color=GRAY, dash="dash"),
+                                hoverinfo="skip",
+                            )
+                        )
+                        scatter.update_layout(
+                            title="Actual vs. predicted ROA (historical holdout)",
+                            xaxis_title="Actual ROA",
+                            yaxis_title="Predicted ROA",
+                            xaxis_tickformat=".0%",
+                            yaxis_tickformat=".0%",
+                            height=380,
+                            margin=dict(t=50, b=40, l=40, r=20),
+                            plot_bgcolor="white",
+                        )
+                        st.plotly_chart(scatter, width="stretch")
+
+# ---------------- Tab 2: App Source Code ----------------
+with tab2:
+    st.subheader("Full Application Source Code")
+    st.markdown(f"🔗 **GitHub Repository:** [{GITHUB_REPO_URL}]({GITHUB_REPO_URL})")
+
+    st.write("Below is the Python code powering this app (copied from our Github Repository)")
+    st.code(ORIGINAL_APP_CODE, language="python", line_numbers=True)
+
+    st.write(
+        "Below is the Python source code for this app, dynamically retrieved from the app's GitHub repository"
+    )
+    try:
+        dynamic_code, status_msg = load_source_from_github(GITHUB_RAW_URL, __file__)
+        st.caption(status_msg)
+        st.code(dynamic_code, language="python", line_numbers=True)
+    except Exception as err:
         st.error(f"Unable to dynamically retrieve source code: {err}")
