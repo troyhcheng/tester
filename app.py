@@ -263,7 +263,7 @@ BLUE = "#257de0"
 ORANGE = "#f47230"
 GRAY = "#8a8a8a"
 
-ORIGINAL_APP_CODE = '''import numpy as np
+ORIGINAL_APP_CODE = r"""import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -1540,16 +1540,17 @@ Next-year ROA = {eq}
                             )
                         )
                         scatter.update_layout(
-                            title="Actual vs. predicted ROA (historical holdout)",
-                            xaxis_title="Actual ROA",
-                            yaxis_title="Predicted ROA",
-                            xaxis_tickformat=".0%",
-                            yaxis_tickformat=".0%",
-                            height=380,
-                            margin=dict(t=50, b=40, l=40, r=20),
-                            plot_bgcolor="white",
-                        )
-                        st.plotly_chart(scatter, width="stretch")
+                        title="Actual vs. predicted ROA (historical holdout)",
+                        xaxis_title="Actual ROA",
+                        yaxis_title="Predicted ROA",
+                        xaxis_tickformat=".0%",
+                        yaxis_tickformat=".0%",
+                        height=380,
+                        margin=dict(t=50, b=40, l=40, r=20),
+                        plot_bgcolor="white",
+                    )
+                    st.plotly_chart(scatter, width="stretch")
+"""
 
 # ---------------- Tab 2: App Source Code ----------------
 with tab2:
